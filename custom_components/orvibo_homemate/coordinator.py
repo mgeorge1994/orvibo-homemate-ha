@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import re
 from collections.abc import Callable
 from datetime import timedelta
 
@@ -18,6 +20,7 @@ from .const import (
     CONF_USERNAME,
     DEFAULT_SCAN_INTERVAL,
     EVENT_ACCESS,
+    EVENT_NOTIFICATION,
     LOCK_DEVICE_TYPES,
 )
 from .homemate import (
@@ -33,10 +36,23 @@ _LOGGER = logging.getLogger(__name__)
 
 MAX_KEEP = 50  # recent records to retain per lock
 
-# After a cloud push about the lock, fetch at these offsets (seconds). The push
-# can arrive a moment before the record is stored, so two quick follow-ups make
-# sure the event reaches HA within ~3 s without waiting for the next poll.
-PUSH_FETCH_AT = (0.0, 1.0, 3.0)
+# After a push announcing a new record, fetch at these offsets (seconds) until
+# the record shows up. The push can arrive a moment before the record is
+# queryable (seen: up to ~3 s), so retry densely, then stop at the first hit.
+PUSH_FETCH_AT = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0)
+
+# Push commands seen from the cloud (2026-11-30, S2 lock):
+#   42  status report: value1..4 (value2 = lock state bits, value4 = battery %
+#       or 255 = not reported); with "payload" it also announces a new record
+#   82  notification ("George uses fingerprint to unlock the door."); the lock
+#       ids are inside the JSON string "data"
+#   53  device online, 113  "update deviceStatus" / "push device on line" hint
+PUSH_STATUS = 42
+PUSH_NOTIFICATION = 82
+
+# "12:03 Smart Lock S2(Living room):George  uses fingerprint to unlock the door."
+_UNLOCK_TEXT = re.compile(r":\s*(?P<person>[^:]+?)\s+uses\s+(?P<method>.+?)\s+to unlock the door",
+                          re.IGNORECASE)
 # Reconnect delays after the socket drops (pushes only arrive while connected).
 RECONNECT_BACKOFF = (2, 5, 15, 30, 60)
 
@@ -72,6 +88,7 @@ class HomeMateCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         self._push_task: asyncio.Task | None = None
         self._push_again = False
         self._reconnect_task: asyncio.Task | None = None
+        self._seen_messages: list[str] = []  # recent cmd-82 message ids (dedupe)
         self._stopping = False
 
     # -- entity wiring -------------------------------------------------
@@ -175,11 +192,36 @@ class HomeMateCoordinator(DataUpdateCoordinator[dict[str, dict]]):
 
     # -- cloud push ----------------------------------------------------
     def _lock_for(self, payload: dict) -> Device | None:
-        did = payload.get("deviceId")
+        ids = dict(payload)
+        if isinstance(payload.get("data"), str):  # cmd 82 nests the ids in JSON
+            try:
+                inner = json.loads(payload["data"])
+                if isinstance(inner, dict):
+                    ids = {**inner, **{k: v for k, v in payload.items() if k not in inner}}
+            except ValueError:
+                pass
+        did = ids.get("deviceId")
         if did in self.locks:
             return self.locks[did]
-        uid = payload.get("uid")
+        uid = ids.get("uid")
         return next((l for l in self.locks.values() if uid and l.uid == uid), None)
+
+    def _apply_pushed_status(self, lock: Device, payload: dict) -> None:
+        """Show the status carried in a cmd-42 push right away."""
+        if not self.data or lock.device_id not in self.data:
+            return
+        status = decode_lock_status(payload)
+        if status["state"] == "unknown":
+            return
+        prev = self.data[lock.device_id].get("status") or {}
+        # Pushes often carry value4 = 255 (battery not reported): keep the last
+        # good battery values instead of turning the sensors unknown.
+        for key in ("battery_percent", "battery_volts", "updated"):
+            if status.get(key) is None:
+                status[key] = prev.get(key)
+        data = {k: {**v, "new": []} for k, v in self.data.items()}
+        data[lock.device_id]["status"] = status
+        self.async_set_updated_data(data)
 
     @callback
     def _on_push(self, payload: dict) -> None:
@@ -189,29 +231,60 @@ class HomeMateCoordinator(DataUpdateCoordinator[dict[str, dict]]):
                       lock.name if lock else None, payload)
         if lock is None or not self._primed or self._stopping:
             return
-        # If the push carries the status row itself, show it right away.
-        if "value2" in payload and self.data and lock.device_id in self.data:
-            status = decode_lock_status(payload)
-            if status["state"] != "unknown":
-                data = {k: {**v, "new": []} for k, v in self.data.items()}
-                data[lock.device_id]["status"] = status
-                self.async_set_updated_data(data)
+        cmd = payload.get("cmd")
+        if cmd == PUSH_STATUS and "value2" in payload:
+            self._apply_pushed_status(lock, payload)
+        if cmd == PUSH_NOTIFICATION:
+            self._fire_notification(lock, payload)
+        # Only pushes that announce a new record need a fetch; status-only and
+        # online/hint frames are fully handled above.
+        if not (cmd == PUSH_NOTIFICATION or (cmd == PUSH_STATUS and payload.get("payload"))):
+            return
         if self._push_task and not self._push_task.done():
             self._push_again = True  # run the fetch cycle once more after this one
             return
         self._push_task = self.hass.async_create_background_task(
             self._push_fetch(), "orvibo_homemate push fetch")
 
+    def _fire_notification(self, lock: Device, payload: dict) -> None:
+        """Fire EVENT_NOTIFICATION for a cmd-82 push (instant, no fetch)."""
+        msg_id = payload.get("messageId")
+        if msg_id:
+            if msg_id in self._seen_messages:
+                return
+            self._seen_messages = (self._seen_messages + [msg_id])[-50:]
+        text = " ".join(str(payload.get("text") or "").split())
+        match = _UNLOCK_TEXT.search(text)
+        try:
+            inner = json.loads(payload.get("data") or "{}")
+        except ValueError:
+            inner = {}
+        self.hass.bus.async_fire(EVENT_NOTIFICATION, {
+            "device_id": lock.device_id,
+            "device_name": lock.name,
+            "unlock": match is not None,
+            "person": match.group("person").strip() if match else "",
+            "method": match.group("method").strip().lower() if match else "",
+            "text": text,
+            "time": inner.get("time") if isinstance(inner, dict) else None,
+            "is_alarm": bool(inner.get("isAlarm")) if isinstance(inner, dict) else False,
+            "message_id": msg_id,
+        })
+
     async def _push_fetch(self) -> None:
+        loop = asyncio.get_running_loop()
         while True:
             self._push_again = False
-            elapsed = 0.0
+            seen_before = dict(self._seen_seq)
+            start = loop.time()
             for at in PUSH_FETCH_AT:
-                await asyncio.sleep(at - elapsed)
-                elapsed = at
+                # Absolute schedule, so slow fetches don't push later tries back.
+                await asyncio.sleep(max(0.0, start + at - loop.time()))
                 if self._stopping:
                     return
                 await self.async_refresh()
+                if self._seen_seq != seen_before:
+                    break  # the announced record arrived
             if not self._push_again:
                 return
 

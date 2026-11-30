@@ -46,10 +46,26 @@ open." record about a minute after the door is left open.
 **Live updates (cloud push).** The integration keeps one connection open to
 ORVIBO's cloud. When the lock reports something, the cloud sends an unsolicited
 frame on that connection; the integration then fetches the new records at once
-(plus two quick follow-ups at +1 s and +3 s, in case the record is stored a
-moment later), so events reach HA within a few seconds instead of up to a
+(retrying at +0.5, 1, 1.5, 2, 3 and 5 s until it appears, since the record can
+become queryable a few seconds after the push), so events reach HA within a few seconds instead of up to a
 minute. A status row carried in the push updates the status sensor directly.
-If the connection drops it reconnects within seconds (2 s, 5 s, 15 s, 30 s, then
+For instant reactions (e.g. a hallway light), use the bus event
+**`orvibo_homemate_notification`**: it is fired straight from the cloud's push
+("George uses fingerprint to unlock the door."), about 0.1 s after the lock
+reports and before the record can be fetched. Data: `unlock` (true for an
+unlock), `person`, `method` (`fingerprint`, `password`, ...), `text`, `time`,
+`is_alarm`, `device_id`. Example trigger:
+
+```yaml
+trigger:
+  - trigger: event
+    event_type: orvibo_homemate_notification
+    event_data:
+      unlock: true
+```
+
+Pushes that carry battery `value4 = 255` (not reported) keep the last battery
+value. If the connection drops it reconnects within seconds (2 s, 5 s, 15 s, 30 s, then
 every 60 s). The interval poll (default 60 s) stays on as a fallback. Every push
 is logged at debug level (`ORVIBO push`).
 
