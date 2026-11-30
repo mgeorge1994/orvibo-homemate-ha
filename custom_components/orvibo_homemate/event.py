@@ -68,7 +68,9 @@ class AccessEventEntity(CoordinatorEntity[HomeMateCoordinator], EventEntity):
                 "method": r.method,
                 "method_code": r.method_code,
                 "text": r.text,
-                "event_time": r.time,
+                "event_time": r.event_time,
+                "lock_time": r.time,
+                "type_text": r.type_text,
                 "record_type": r.type,
                 "sequence": r.sequence,
             })

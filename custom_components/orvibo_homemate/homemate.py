@@ -410,6 +410,14 @@ UNLOCK_METHODS = {
     8: "dynamic_password",
 }
 
+# StatusRecord.type as observed over the full history (600 records): only 0 and 1
+# exist. Lock state (handle lifted / door open / deadbolt) is not in the records;
+# it comes from the cmd-147 deviceStatus table (see decode_lock_status).
+RECORD_TYPES = {
+    0: "unlock",
+    1: "door_open_alarm",   # text "The door is open." (door left open / unclosed alarm)
+}
+
 # Lock device type seen in the account (cmd 147 device record).
 DEVICE_TYPE_LOCK = 107
 
@@ -427,14 +435,34 @@ class AccessRecord:
     sequence: int
     battery_volts: float | None = None   # value3/100 (e.g. 734 -> 7.34 V)
     raw: dict[str, Any] = field(default_factory=dict)
+    # Epoch seconds when the server stored the record (createTimeSec). This is
+    # the reliable timestamp: the lock's own clock (``time``) runs ~30 min fast
+    # and keeps drifting. 0 if the server did not send it.
+    server_time: int = 0
+    # value1 is sent with every record (0/1) but its meaning is unknown; it does
+    # not correlate with door contact, person, method or time of day.
+    value1: int = 0
+
+    @property
+    def event_time(self) -> int:
+        """Best timestamp for the event (server time, falling back to lock time)."""
+        return self.server_time or self.time
+
+    @property
+    def type_text(self) -> str:
+        return RECORD_TYPES.get(self.type, f"type_{self.type}")
 
     @property
     def method(self) -> str:
+        if self.type == 1 and self.method_code == 8:
+            return "door_open"
         return UNLOCK_METHODS.get(self.method_code, f"method_{self.method_code}")
 
     @property
     def person(self) -> str:
-        """Best-effort person name parsed from the server text."""
+        """Best-effort person name parsed from the server text (unlocks only)."""
+        if self.type != 0:
+            return ""
         t = (self.text or "").strip()
         for sep in (" unlocked", " locked", " opened", " "):
             if sep in t:
@@ -566,17 +594,22 @@ class HomeMateClient:
         """
         payload = frame.payload
         acc = self._accum.setdefault(
-            serial, {"session_id": frame.session_id, "scalars": {}, "lists": {}}
+            serial, {"session_id": frame.session_id, "scalars": {}, "lists": {},
+                     "frames": 0}
         )
+        acc["frames"] += 1
         for k, v in payload.items():
             if isinstance(v, list):
                 acc["lists"].setdefault(k, []).extend(v)
             else:
                 acc["scalars"].setdefault(k, v)
 
+        # Pages are numbered from 1 (cmd 147 sends pageIndex 1..tPage), so
+        # count the frames received instead of trusting pageIndex arithmetic:
+        # the old "(pindex + 1) >= tpage" resolved after page 2 of 3 and
+        # dropped the last page (which holds the deviceStatus table).
         tpage = _as_int(payload.get("tPage"), default=0) or 0
-        pindex = _as_int(payload.get("pageIndex"), default=0) or 0
-        last_page = tpage <= 1 or (pindex + 1) >= tpage
+        last_page = tpage <= 1 or acc["frames"] >= tpage
         if not last_page:
             return
 
@@ -697,22 +730,10 @@ class HomeMateClient:
                       self.user_id, self.family_id, self.gateways)
 
     # -- public API ----------------------------------------------------
-    async def get_devices(self) -> list[Device]:
+    async def get_devices(self, resp: dict[str, Any] | None = None) -> list[Device]:
         """List Wi-Fi devices (cmd 147). The S2 lock appears in the ``device`` table."""
-        resp = (await self._send(
-            CMD_QUERY_WIFI_DEVICE,
-            {
-                "userName": self._username,
-                "userId": self.user_id or "",
-                "familyId": self.family_id or "",
-                "pageIndex": 0,
-                "dataType": "",
-                "lastUpdateTime": 0,
-                "deviceFlag": 0,
-            },
-            protocol_type="dk",
-            key=self._session_key,  # type: ignore[arg-type]
-        )).payload
+        if resp is None:
+            resp = await self.sync()
         devices: list[Device] = []
         for rec in (resp.get("device") or []):
             if not isinstance(rec, dict):
@@ -729,6 +750,38 @@ class HomeMateClient:
                 raw=rec,
             ))
         return devices
+
+    async def get_device_status(self, resp: dict[str, Any] | None = None
+                                ) -> dict[str, dict[str, Any]]:
+        """Last-reported lock state per device id, from the ``deviceStatus`` table.
+
+        The lock pushes this when it wakes (after each use), so it is the state
+        as of the last report, the same as the app shows.
+        """
+        if resp is None:
+            resp = await self.sync()
+        out: dict[str, dict[str, Any]] = {}
+        for row in (resp.get("deviceStatus") or []):
+            if isinstance(row, dict) and row.get("deviceId"):
+                out[row["deviceId"]] = decode_lock_status(row)
+        return out
+
+    async def sync(self) -> dict[str, Any]:
+        """Full cmd 147 sync: every table (device, deviceStatus, doorUserBind...)."""
+        return (await self._send(
+            CMD_QUERY_WIFI_DEVICE,
+            {
+                "userName": self._username,
+                "userId": self.user_id or "",
+                "familyId": self.family_id or "",
+                "pageIndex": 0,
+                "dataType": "",
+                "lastUpdateTime": 0,
+                "deviceFlag": 0,
+            },
+            protocol_type="dk",
+            key=self._session_key,  # type: ignore[arg-type]
+        )).payload
 
     async def get_records(self, uid: str, device_id: str, *,
                           max_sequence: int = -1, min_sequence: int = -1,
@@ -770,6 +823,8 @@ class HomeMateClient:
                 sequence=_as_int(r.get("sequence"), default=0) or 0,
                 battery_volts=(v3 / 100.0) if v3 and 300 <= v3 <= 900 else None,
                 raw=r,
+                server_time=_as_int(r.get("createTimeSec"), default=0) or 0,
+                value1=_as_int(r.get("value1"), default=0) or 0,
             ))
         return out
 
@@ -777,6 +832,49 @@ class HomeMateClient:
 # --------------------------------------------------------------------------
 # helpers
 # --------------------------------------------------------------------------
+# deviceStatus.value2 bit-field (decoded from the S2 on 2026-11-15 by operating
+# the lock while logging): bit 0 = handle lifted (bolt thrown), bit 1 = door
+# open, bit 2 = second lock (anti-lock / deadbolt) NOT turned.
+STATUS_BIT_LIFTED = 0x1
+STATUS_BIT_DOOR_OPEN = 0x2
+STATUS_BIT_DEADBOLT_OFF = 0x4
+
+
+def decode_lock_status(row: dict[str, Any]) -> dict[str, Any]:
+    v1 = _as_int(row.get("value1"), default=None)
+    v2 = _as_int(row.get("value2"), default=None)
+    v3 = _as_int(row.get("value3"), default=None)
+    v4 = _as_int(row.get("value4"), default=None)
+    known = v2 is not None
+    lifted = bool(v2 & STATUS_BIT_LIFTED) if known else None
+    door_open = bool(v2 & STATUS_BIT_DOOR_OPEN) if known else None
+    second_lock = (not (v2 & STATUS_BIT_DEADBOLT_OFF)) if known else None
+    if not known:
+        state = "unknown"
+    elif door_open:
+        state = "open"
+    elif not lifted:
+        state = "not_lifted"
+    elif not second_lock:
+        state = "lifted_only"
+    else:
+        state = "locked"
+    return {
+        "state": state,
+        "lifted": lifted,
+        "second_lock": second_lock,
+        "door_open": door_open,
+        "value1": v1,
+        "value2": v2,
+        "battery_volts": (v3 / 100) if v3 else None,
+        "battery_percent": v4 if v4 is not None and 0 <= v4 <= 100 else None,
+        "online": bool(_as_int(row.get("online"), default=0)),
+        "alarm_type": _as_int(row.get("alarmType"), default=0),
+        "updated": _as_int(row.get("updateTimeSec"), default=None),
+    }
+
+
+
 def _looks_md5(s: str) -> bool:
     return len(s) == 32 and all(c in "0123456789abcdefABCDEF" for c in s)
 

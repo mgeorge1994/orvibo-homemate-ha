@@ -9,7 +9,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfElectricPotential
+from homeassistant.const import PERCENTAGE, UnitOfElectricPotential
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -29,9 +29,11 @@ async def async_setup_entry(
         async_add_entities([
             LastAccessSensor(coordinator, lock),
             LockBatterySensor(coordinator, lock),
+            LockStatusSensor(coordinator, lock),
+            LockBatteryPercentSensor(coordinator, lock),
         ])
 
-    # Create entities for discovered locks.
+    # Create entities for discovered locks (and any found later).
     coordinator.register_lock_listener(_add)
 
 
@@ -57,6 +59,10 @@ class _Base(CoordinatorEntity[HomeMateCoordinator], SensorEntity):
         return (self.coordinator.data or {}).get(self._lock.device_id, {})
 
 
+def _iso(ts: int | None) -> str | None:
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat() if ts else None
+
+
 class LastAccessSensor(_Base):
     """State = who last unlocked; attributes carry method, time and recent log."""
 
@@ -69,7 +75,7 @@ class LastAccessSensor(_Base):
 
     @property
     def native_value(self) -> str | None:
-        latest = self._entry.get("latest")
+        latest = self._entry.get("latest_unlock")
         if not latest:
             return None
         # e.g. "George (fingerprint)"
@@ -78,16 +84,22 @@ class LastAccessSensor(_Base):
 
     @property
     def extra_state_attributes(self) -> dict:
-        latest = self._entry.get("latest")
+        latest = self._entry.get("latest_unlock")
         recent = self._entry.get("recent") or []
         attrs: dict = {
             "recent": [
                 {
-                    "time": datetime.fromtimestamp(r.time, timezone.utc).isoformat(),
+                    # server time: the lock's own clock is ~30 min fast
+                    "time": _iso(r.event_time),
+                    "lock_time": _iso(r.time),
                     "person": r.person,
                     "method": r.method,
                     "type": r.type,
-                    "text": r.text,
+                    "type_text": r.type_text,
+                    "text": " ".join((r.text or "").split()),
+                    "user_slot": r.user_slot,
+                    "value1": r.value1,
+                    "battery_volts": r.battery_volts,
                 }
                 for r in recent
             ],
@@ -98,7 +110,7 @@ class LastAccessSensor(_Base):
                 "method": latest.method,
                 "method_code": latest.method_code,
                 "message": latest.text,
-                "event_time": datetime.fromtimestamp(latest.time, timezone.utc).isoformat(),
+                "event_time": _iso(latest.event_time),
                 "event_type": latest.type,
             })
         return attrs
@@ -120,3 +132,78 @@ class LockBatterySensor(_Base):
     @property
     def native_value(self) -> float | None:
         return self._entry.get("battery_volts")
+
+
+class LockBatteryPercentSensor(_Base):
+    """Battery level in percent, as reported by the lock (deviceStatus value4)."""
+
+    _attr_device_class = SensorDeviceClass.BATTERY
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator: HomeMateCoordinator, lock: Device) -> None:
+        super().__init__(coordinator, lock)
+        self._attr_unique_id = f"{lock.device_id}_battery"
+        self._attr_name = "Battery"
+
+    @property
+    def native_value(self) -> int | None:
+        return (self._entry.get("status") or {}).get("battery_percent")
+
+
+class LockStatusSensor(_Base):
+    """Lock state as last reported by the lock (cmd 147 ``deviceStatus``).
+
+    States: ``locked`` (handle lifted and second lock turned), ``lifted_only``
+    (handle lifted, second lock not turned), ``not_lifted`` (door closed, handle
+    down), ``open`` (door open), ``unknown`` (no report yet). The lock only
+    reports when it wakes after being used, so this is the last-reported state.
+    """
+
+    _ICONS = {"locked": "mdi:lock", "lifted_only": "mdi:lock-alert",
+              "not_lifted": "mdi:lock-open-variant", "open": "mdi:door-open"}
+
+    def __init__(self, coordinator: HomeMateCoordinator, lock: Device) -> None:
+        super().__init__(coordinator, lock)
+        self._attr_unique_id = f"{lock.device_id}_status"
+        self._attr_name = "Status"
+
+    @property
+    def _status(self) -> dict:
+        return self._entry.get("status") or {}
+
+    @property
+    def icon(self) -> str:
+        return self._ICONS.get(self.native_value, "mdi:lock-question")
+
+    @property
+    def native_value(self) -> str:
+        return self._status.get("state") or "unknown"
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        st = self._status
+        unlock = self._entry.get("latest_unlock")
+        alarm = self._entry.get("latest_alarm")
+        attrs: dict = {
+            "lifted": st.get("lifted"),
+            "second_lock": st.get("second_lock"),
+            "door_open": st.get("door_open"),
+            "online": st.get("online"),
+            "reported_at": _iso(st.get("updated")),
+            "battery_percent": st.get("battery_percent"),
+            "battery_volts": st.get("battery_volts"),
+            "alarm_type": st.get("alarm_type"),
+            "value1": st.get("value1"),
+            "value2": st.get("value2"),
+            "last_changed_by": unlock.person if unlock else None,
+            "last_method": unlock.method if unlock else None,
+            "last_person": unlock.person if unlock else None,
+            "last_unlock": _iso(unlock.event_time) if unlock else None,
+        }
+        if alarm:
+            attrs.update({
+                "last_alarm": alarm.type_text,
+                "last_alarm_time": _iso(alarm.event_time),
+            })
+        return attrs

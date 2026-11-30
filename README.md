@@ -25,10 +25,23 @@ For each lock:
 - **`event.<lock>_access`** — fires an HA event per new record (types: `unlock`,
   `alarm`, `event`) with person/method/text — great for the Logbook and
   automations ("notify me when the door is unlocked", "alert on an alarm").
-- **`sensor.<lock>_battery_voltage`** — battery voltage reported with records
-  (e.g. 7.34 V).
+- **`sensor.<lock>_status`** — the lock state as last reported by the lock
+  (cloud `deviceStatus` table): `locked` (handle lifted + second lock turned),
+  `lifted_only` (handle lifted, second lock not turned), `not_lifted` (door closed,
+  handle down), `open` (door open) or `unknown`. Attributes: `lifted`,
+  `second_lock`, `door_open`, `reported_at`, battery, and the last unlock/alarm.
+  The lock only reports when it wakes after being used, so this is the
+  last-reported state.
+- **`sensor.<lock>_battery`** — battery level in % (from `deviceStatus`).
+- **`sensor.<lock>_battery_voltage`** — battery voltage (e.g. 7.34 V).
 - An HA bus event **`orvibo_homemate_access`** fired for every new record, if you
-  prefer to trigger automations off the bus directly.
+  prefer to trigger automations off the bus directly. Data: `time` (server time,
+  epoch s), `lock_time`, `type` (0 unlock, 1 "The door is open." alarm),
+  `type_text`, `person`, `method` (`door_open` for the alarm), `text`, `sequence`.
+
+Timestamps use the server's receive time (`createTimeSec`): the lock's own clock
+drifts (about 30 min fast on the tested S2). The lock raises its own "The door is
+open." record about a minute after the door is left open.
 
 Polls ORVIBO's cloud on an interval (default 60 s), so new entries show up within
 about a minute.
@@ -125,7 +138,7 @@ custom_components/orvibo_homemate/
   __init__.py      # setup
   config_flow.py   # UI login
   coordinator.py   # session + polling + new-record detection
-  sensor.py        # last-access + battery sensors
+  sensor.py        # last-access, status, battery % and voltage sensors
   event.py         # access event entity
   const.py         # tunables (LOCK_DEVICE_TYPES, scan interval, host/port)
   certs/           # ORVIBO client cert for mutual TLS (extracted from the app)

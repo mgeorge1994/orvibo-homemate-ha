@@ -22,5 +22,7 @@ LOCK_DEVICE_TYPES = {107}
 # HA bus event fired for every new access/lock record (for automations/logbook).
 EVENT_ACCESS = f"{DOMAIN}_access"
 
-# StatusRecord.type: 0 is a normal unlock; other values are door/alarm events.
+# StatusRecord.type -> coarse event category. type 0 is a normal unlock; other
+# values are door/alarm events. Unknown types pass through as "event" and the
+# server-provided text still describes them.
 RECORD_TYPE_UNLOCK = 0
