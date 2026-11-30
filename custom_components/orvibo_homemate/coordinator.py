@@ -21,6 +21,7 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     EVENT_ACCESS,
     EVENT_NOTIFICATION,
+    EVENT_STATUS_CHANGE,
     LOCK_DEVICE_TYPES,
 )
 from .homemate import (
@@ -30,6 +31,7 @@ from .homemate import (
     HomeMateError,
     build_ssl_context,
     decode_lock_status,
+    status_changes,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -178,10 +180,15 @@ class HomeMateCoordinator(DataUpdateCoordinator[dict[str, dict]]):
                     "new": new_records,
                     "recent": recent,
                     "battery_volts": latest.battery_volts if latest else None,
-                    # Keep the last known status if this sync failed.
-                    "status": statuses.get(device_id)
-                    or (self.data or {}).get(device_id, {}).get("status"),
+                    "status": self._newest_status(
+                        (self.data or {}).get(device_id, {}).get("status"),
+                        statuses.get(device_id)),
+                    "changes": [],
                 }
+                # Changes the push did not deliver (e.g. while disconnected).
+                data[device_id]["changes"] = self._status_changed(
+                    lock, (self.data or {}).get(device_id, {}).get("status"),
+                    data[device_id]["status"])
                 st = data[device_id]["status"]
                 if st and st.get("battery_volts"):
                     data[device_id]["battery_volts"] = st["battery_volts"]
@@ -206,6 +213,36 @@ class HomeMateCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         uid = ids.get("uid")
         return next((l for l in self.locks.values() if uid and l.uid == uid), None)
 
+    @staticmethod
+    def _newest_status(cur: dict | None, synced: dict | None) -> dict | None:
+        """The synced status, unless a push already delivered a newer one."""
+        if not synced:
+            return cur  # sync failed: keep the last known status
+        if cur and (cur.get("updated") or 0) > (synced.get("updated") or 0):
+            return cur
+        if cur:
+            # value4 = 255 in the sync too: keep the last good battery values
+            for key in ("battery_percent", "battery_volts"):
+                if synced.get(key) is None:
+                    synced = {**synced, key: cur.get(key)}
+        return synced
+
+    def _status_changed(self, lock: Device, prev: dict | None, cur: dict | None) -> list[str]:
+        """Fire EVENT_STATUS_CHANGE for each change and return their names."""
+        if not self._primed:
+            return []
+        changes = status_changes(prev, cur)
+        for change in changes:
+            self.hass.bus.async_fire(EVENT_STATUS_CHANGE, {
+                "device_id": lock.device_id,
+                "device_name": lock.name,
+                "change": change,
+                "state": cur.get("state"),
+                "previous_state": prev.get("state"),
+                "time": cur.get("updated"),
+            })
+        return changes
+
     def _apply_pushed_status(self, lock: Device, payload: dict) -> None:
         """Show the status carried in a cmd-42 push right away."""
         if not self.data or lock.device_id not in self.data:
@@ -219,8 +256,9 @@ class HomeMateCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         for key in ("battery_percent", "battery_volts", "updated"):
             if status.get(key) is None:
                 status[key] = prev.get(key)
-        data = {k: {**v, "new": []} for k, v in self.data.items()}
+        data = {k: {**v, "new": [], "changes": []} for k, v in self.data.items()}
         data[lock.device_id]["status"] = status
+        data[lock.device_id]["changes"] = self._status_changed(lock, prev, status)
         self.async_set_updated_data(data)
 
     @callback

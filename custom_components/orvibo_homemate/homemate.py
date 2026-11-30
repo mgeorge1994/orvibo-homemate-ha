@@ -862,6 +862,30 @@ STATUS_BIT_DOOR_OPEN = 0x2
 STATUS_BIT_DEADBOLT_OFF = 0x4
 
 
+def status_changes(prev: dict[str, Any] | None, cur: dict[str, Any] | None) -> list[str]:
+    """Named changes between two decoded statuses (see STATUS_CHANGES in const).
+
+    When the door opens or closes only that is reported: the handle and dead-bolt
+    bits change together with it and would only add noise.
+    """
+    if not prev or not cur:
+        return []
+    known = (True, False)
+    if cur.get("door_open") not in known or prev.get("door_open") not in known:
+        return []
+    if cur["door_open"] != prev["door_open"]:
+        return ["door_opened" if cur["door_open"] else "door_closed"]
+    if cur["door_open"]:
+        return []
+    out = []
+    if cur.get("lifted") in known and prev.get("lifted") in known and cur["lifted"] != prev["lifted"]:
+        out.append("handle_lifted" if cur["lifted"] else "handle_lowered")
+    if (cur.get("second_lock") in known and prev.get("second_lock") in known
+            and cur["second_lock"] != prev["second_lock"]):
+        out.append("deadbolt_on" if cur["second_lock"] else "deadbolt_off")
+    return out
+
+
 def decode_lock_status(row: dict[str, Any]) -> dict[str, Any]:
     v1 = _as_int(row.get("value1"), default=None)
     v2 = _as_int(row.get("value2"), default=None)

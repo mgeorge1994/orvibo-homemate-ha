@@ -34,6 +34,12 @@ For each lock:
   last-reported state.
 - **`sensor.<lock>_battery`** — battery level in % (from `deviceStatus`).
 - **`sensor.<lock>_battery_voltage`** — battery voltage (e.g. 7.34 V).
+- **Lock state changes** pushed by the lock: `door_opened`, `door_closed`,
+  `handle_lifted`, `handle_lowered`, `deadbolt_on`, `deadbolt_off`. Each one is
+  an event on `event.<lock>_access` (so it shows in the Logbook) and a bus event
+  **`orvibo_homemate_status_change`** (`change`, `state`, `previous_state`,
+  `time`). Opening/closing the door is reported alone; the handle and bolt bits
+  change with it.
 - An HA bus event **`orvibo_homemate_access`** fired for every new record, if you
   prefer to trigger automations off the bus directly. Data: `time` (server time,
   epoch s), `lock_time`, `type` (0 unlock, 1 "The door is open." alarm),

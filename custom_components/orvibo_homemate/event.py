@@ -8,13 +8,19 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN, RECORD_TYPE_UNLOCK
+from .const import DOMAIN, RECORD_TYPE_UNLOCK, STATUS_CHANGES
 from .coordinator import HomeMateCoordinator
 from .homemate import AccessRecord, Device
 
 # Event types surfaced to HA. "unlock" covers normal entries; other record
 # types (door-ajar, alarms) surface as "alarm"; anything else as "event".
-EVENT_TYPES = ["unlock", "alarm", "event"]
+# Lock state changes pushed by the lock use their own names (door_opened...).
+EVENT_TYPES = ["unlock", "alarm", "event", *STATUS_CHANGES]
+_CHANGE_TEXT = {
+    "door_opened": "Door opened", "door_closed": "Door closed",
+    "handle_lifted": "Handle lifted", "handle_lowered": "Handle lowered",
+    "deadbolt_on": "Dead bolt turned", "deadbolt_off": "Dead bolt opened",
+}
 
 
 def _event_type(record: AccessRecord) -> str:
@@ -73,5 +79,12 @@ class AccessEventEntity(CoordinatorEntity[HomeMateCoordinator], EventEntity):
                 "type_text": r.type_text,
                 "record_type": r.type,
                 "sequence": r.sequence,
+            })
+        status = entry.get("status") or {}
+        for change in entry.get("changes") or []:
+            self._trigger_event(change, {
+                "text": _CHANGE_TEXT.get(change, change),
+                "state": status.get("state"),
+                "event_time": status.get("updated"),
             })
         super()._handle_coordinator_update()
