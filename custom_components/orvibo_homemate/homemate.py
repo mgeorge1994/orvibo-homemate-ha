@@ -511,9 +511,12 @@ class HomeMateClient:
         self._accum: dict[int, dict] = {}
         self._lock = asyncio.Lock()
         self._listeners: list = []  # callbacks for unsolicited status frames
+        self._disconnect_listeners: list = []  # callbacks when the socket drops
+        self._closing = False  # True while close() runs (no disconnect callback)
 
     # -- connection lifecycle ------------------------------------------
     async def connect(self) -> None:
+        self._closing = False
         if self._use_tls and self._ssl_ctx is None:
             # Lazy build for standalone (non-HA) callers; HA passes a context
             # built in an executor to avoid blocking the event loop.
@@ -528,6 +531,7 @@ class HomeMateClient:
         await self._login()
 
     async def close(self) -> None:
+        self._closing = True
         if self._rx_task:
             self._rx_task.cancel()
         if self._writer:
@@ -545,6 +549,10 @@ class HomeMateClient:
     def add_status_listener(self, callback) -> None:
         """Register callback(payload: dict) for unsolicited status pushes."""
         self._listeners.append(callback)
+
+    def add_disconnect_listener(self, callback) -> None:
+        """Register callback() run when the socket drops (not on close())."""
+        self._disconnect_listeners.append(callback)
 
     # -- receive loop --------------------------------------------------
     async def _rx_loop(self) -> None:
@@ -567,6 +575,20 @@ class HomeMateClient:
                     fut.set_exception(HomeMateError("connection closed"))
             self._pending.clear()
             self._accum.clear()
+            # Mark the session dead so `connected` is False and the next
+            # request reconnects, then tell listeners (pushes stop until then).
+            if self._writer is not None:
+                try:
+                    self._writer.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._reader = self._writer = None
+            if not self._closing:
+                for cb in list(self._disconnect_listeners):
+                    try:
+                        cb()
+                    except Exception:  # noqa: BLE001
+                        _LOGGER.exception("disconnect listener error")
 
     def _handle_raw(self, raw: bytes) -> None:
         try:

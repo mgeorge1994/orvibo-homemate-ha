@@ -43,8 +43,15 @@ Timestamps use the server's receive time (`createTimeSec`): the lock's own clock
 drifts (about 30 min fast on the tested S2). The lock raises its own "The door is
 open." record about a minute after the door is left open.
 
-Polls ORVIBO's cloud on an interval (default 60 s), so new entries show up within
-about a minute.
+**Live updates (cloud push).** The integration keeps one connection open to
+ORVIBO's cloud. When the lock reports something, the cloud sends an unsolicited
+frame on that connection; the integration then fetches the new records at once
+(plus two quick follow-ups at +1 s and +3 s, in case the record is stored a
+moment later), so events reach HA within a few seconds instead of up to a
+minute. A status row carried in the push updates the status sensor directly.
+If the connection drops it reconnects within seconds (2 s, 5 s, 15 s, 30 s, then
+every 60 s). The interval poll (default 60 s) stays on as a fallback. Every push
+is logged at debug level (`ORVIBO push`).
 
 ## Install
 
