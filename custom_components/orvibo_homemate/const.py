@@ -22,6 +22,17 @@ LOCK_DEVICE_TYPES = {107}
 # HA bus event fired for every new access/lock record (for automations/logbook).
 EVENT_ACCESS = f"{DOMAIN}_access"
 
+# HA bus event fired straight from the cloud's push notification (cmd 82), e.g.
+# "George uses fingerprint to unlock the door.", ~0.1 s after the lock reports,
+# before the record itself can be fetched. Use it for instant reactions.
+EVENT_NOTIFICATION = f"{DOMAIN}_notification"
+
+# HA bus event fired for every lock state change reported by the lock (door
+# opened/closed, handle lifted/lowered, dead bolt turned/opened).
+EVENT_STATUS_CHANGE = f"{DOMAIN}_status_change"
+STATUS_CHANGES = ["door_opened", "door_closed", "handle_lifted", "handle_lowered",
+                  "deadbolt_on", "deadbolt_off"]
+
 # StatusRecord.type -> coarse event category. type 0 is a normal unlock; other
 # values are door/alarm events. Unknown types pass through as "event" and the
 # server-provided text still describes them.
