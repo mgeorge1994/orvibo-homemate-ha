@@ -22,6 +22,13 @@ LOCK_DEVICE_TYPES = {107}
 # Service: remote unlock (cmd 15, order "unlock").
 SERVICE_UNLOCK = "unlock"
 ATTR_LOCK_ID = "lock_id"
+ATTR_WAIT = "wait"
+# A sleeping lock rejects the unlock; keep retrying while it is asleep and send
+# it again as soon as it reports online (someone touches the keypad), up to:
+DEFAULT_UNLOCK_WAIT = 120  # seconds
+MAX_UNLOCK_WAIT = 300
+# While waiting, retry at least this often in case the wake-up push is missed.
+UNLOCK_RETRY_EVERY = 15
 
 # HA bus event fired for every new access/lock record (for automations/logbook).
 EVENT_ACCESS = f"{DOMAIN}_access"

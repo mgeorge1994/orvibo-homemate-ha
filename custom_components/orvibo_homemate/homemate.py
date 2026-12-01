@@ -263,6 +263,20 @@ class HomeMateTimeout(HomeMateError):
     """A request did not get a response in time."""
 
 
+class HomeMateControlError(HomeMateError):
+    """The server rejected a control order (cmd 15); ``status`` is its code."""
+
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+# cmd-15 status when the lock is asleep / not online (its Wi-Fi is off between
+# uses): "controlDevice fail, reason:8", seen 2026-12-01 with online=false, two
+# seconds before the lock reported "device online".
+STATUS_DEVICE_OFFLINE = 8
+
+
 # --------------------------------------------------------------------------
 # Crypto + framing (pure functions, fully unit-testable offline)
 # --------------------------------------------------------------------------
@@ -879,7 +893,8 @@ class HomeMateClient:
         if status is None:
             status = _as_int(resp.get("result"), default=0)
         if status not in (0, None):
-            raise HomeMateError(f"{order} rejected by the server, status={status}: {resp}")
+            raise HomeMateControlError(
+                f"{order} rejected by the server, status={status}: {resp}", status)
         return resp
 
     async def unlock(self, uid: str, device_id: str) -> dict[str, Any]:

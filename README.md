@@ -87,6 +87,10 @@ account has one lock.
 action: orvibo_homemate.unlock
 ```
 
+- The S2 turns its Wi-Fi off between uses, and the server rejects an unlock
+  while it sleeps (status 8). The service then waits (`wait`, default 120 s,
+  max 300) and sends the unlock again as soon as the lock reports in, e.g. when
+  someone touches the keypad. `wait: 0` fails at once.
 - Enable **Remote unlock** for the lock in the ORVIBO app first; otherwise the
   server rejects the order and the service raises an error.
 - Anyone who can call Home Assistant services can open the door. Put a

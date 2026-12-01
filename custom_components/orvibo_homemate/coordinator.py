@@ -19,6 +19,8 @@ from .const import (
     CONF_SCAN_INTERVAL,
     CONF_USERNAME,
     DEFAULT_SCAN_INTERVAL,
+    DEFAULT_UNLOCK_WAIT,
+    UNLOCK_RETRY_EVERY,
     EVENT_ACCESS,
     EVENT_NOTIFICATION,
     EVENT_STATUS_CHANGE,
@@ -28,7 +30,9 @@ from .homemate import (
     AccessRecord,
     Device,
     HomeMateClient,
+    HomeMateControlError,
     HomeMateError,
+    STATUS_DEVICE_OFFLINE,
     build_ssl_context,
     decode_lock_status,
     status_changes,
@@ -51,6 +55,7 @@ PUSH_FETCH_AT = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0)
 #   53  device online, 113  "update deviceStatus" / "push device on line" hint
 PUSH_STATUS = 42
 PUSH_NOTIFICATION = 82
+PUSH_ONLINE = 53
 
 # "12:03 Smart Lock S2(Living room):George  uses fingerprint to unlock the door."
 _UNLOCK_TEXT = re.compile(r":\s*(?P<person>[^:]+?)\s+uses\s+(?P<method>.+?)\s+to unlock the door",
@@ -91,6 +96,8 @@ class HomeMateCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         self._push_again = False
         self._reconnect_task: asyncio.Task | None = None
         self._seen_messages: list[str] = []  # recent cmd-82 message ids (dedupe)
+        # device_id -> events set when the lock reports in (a waiting unlock retries)
+        self._wake_events: dict[str, list[asyncio.Event]] = {}
         self._stopping = False
 
     # -- entity wiring -------------------------------------------------
@@ -267,9 +274,16 @@ class HomeMateCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         lock = self._lock_for(payload)
         _LOGGER.debug("ORVIBO push (cmd=%s, lock=%s): %s", payload.get("cmd"),
                       lock.name if lock else None, payload)
-        if lock is None or not self._primed or self._stopping:
+        if lock is None or self._stopping:
             return
         cmd = payload.get("cmd")
+        # The lock is awake (online / status / notification): wake waiting unlocks.
+        if cmd in (PUSH_ONLINE, PUSH_STATUS, PUSH_NOTIFICATION) and (
+                cmd != PUSH_ONLINE or payload.get("online") in (1, "1", True)):
+            for ev in self._wake_events.get(lock.device_id, []):
+                ev.set()
+        if not self._primed:
+            return
         if cmd == PUSH_STATUS and "value2" in payload:
             self._apply_pushed_status(lock, payload)
         if cmd == PUSH_NOTIFICATION:
@@ -349,8 +363,14 @@ class HomeMateCoordinator(DataUpdateCoordinator[dict[str, dict]]):
                 return
 
     # -- control -------------------------------------------------------
-    async def async_unlock(self, lock_id: str | None = None) -> dict:
-        """Remote-unlock a lock (the only one when lock_id is not given)."""
+    async def async_unlock(self, lock_id: str | None = None,
+                           wait: float = DEFAULT_UNLOCK_WAIT) -> dict:
+        """Remote-unlock a lock (the only one when lock_id is not given).
+
+        A sleeping lock is rejected with STATUS_DEVICE_OFFLINE. Then keep the
+        request open for ``wait`` seconds and send it again as soon as the lock
+        reports in (someone touches the keypad), or every UNLOCK_RETRY_EVERY s.
+        """
         assert self.client is not None
         if lock_id:
             lock = self.locks.get(lock_id) or next(
@@ -361,14 +381,43 @@ class HomeMateCoordinator(DataUpdateCoordinator[dict[str, dict]]):
             lock = None
         if lock is None:
             raise HomeMateError(f"lock not found: {lock_id!r} (known: {list(self.locks)})")
-        if not self.client.connected:
-            async with self._update_lock:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.0, wait)
+        _LOGGER.info("ORVIBO remote unlock requested for %s (wait up to %ss)", lock.name, wait)
+        attempt = 0
+        while True:
+            attempt += 1
+            # Register before sending, so a wake-up push right after the
+            # rejection is not missed.
+            ev = asyncio.Event()
+            self._wake_events.setdefault(lock.device_id, []).append(ev)
+            try:
                 if not self.client.connected:
-                    await self.client.connect()
-        _LOGGER.info("ORVIBO remote unlock requested for %s", lock.name)
-        resp = await self.client.unlock(lock.uid, lock.device_id)
-        _LOGGER.info("ORVIBO remote unlock accepted for %s: %s", lock.name, resp)
-        return resp
+                    async with self._update_lock:
+                        if not self.client.connected:
+                            await self.client.connect()
+                try:
+                    resp = await self.client.unlock(lock.uid, lock.device_id)
+                except HomeMateControlError as err:
+                    remaining = deadline - loop.time()
+                    if err.status != STATUS_DEVICE_OFFLINE or remaining <= 0:
+                        raise
+                    _LOGGER.info("ORVIBO lock %s is asleep (attempt %d); waiting %.0fs more "
+                                 "for it to wake", lock.name, attempt, remaining)
+                    try:
+                        await asyncio.wait_for(ev.wait(), min(remaining, UNLOCK_RETRY_EVERY))
+                    except asyncio.TimeoutError:
+                        pass
+                    continue
+            finally:
+                evs = self._wake_events.get(lock.device_id, [])
+                if ev in evs:
+                    evs.remove(ev)
+                if not evs:
+                    self._wake_events.pop(lock.device_id, None)
+            _LOGGER.info("ORVIBO remote unlock accepted for %s (attempt %d): %s",
+                         lock.name, attempt, resp)
+            return resp
 
     def _fire_event(self, lock: Device, r: AccessRecord) -> None:
         self.hass.bus.async_fire(EVENT_ACCESS, {

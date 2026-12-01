@@ -175,8 +175,8 @@ def test_unlock_rejected_raises():
     c, sent, asyncio = _fake_client({"status": 26})
     try:
         asyncio.run(c.unlock("UID1", "DEV1"))
-    except hm.HomeMateError as err:
-        assert "status=26" in str(err)
+    except hm.HomeMateControlError as err:
+        assert "status=26" in str(err) and err.status == 26
     else:
         raise AssertionError("non-zero status must raise")
 
@@ -218,3 +218,13 @@ def test_status_changes_door_close_after_deadbolt():
     prev = hm.decode_lock_status({"value1": 0, "value2": 6})
     cur = hm.decode_lock_status({"value1": 1, "value2": 2})
     assert hm.status_changes(prev, cur) == ["door_closed"]
+
+
+def test_unlock_asleep_lock_reports_offline_status():
+    c, sent, asyncio = _fake_client({"status": 8, "errorMessage": "controlDevice fail, reason:8"})
+    try:
+        asyncio.run(c.unlock("UID1", "DEV1"))
+    except hm.HomeMateControlError as err:
+        assert err.status == hm.STATUS_DEVICE_OFFLINE == 8
+    else:
+        raise AssertionError("status 8 must raise")
