@@ -5,3 +5,12 @@ unlock:
       example: "z19c6d90ada04732b02cb85746bc2153"
       selector:
         text:
+    wait:
+      required: false
+      default: 120
+      example: 120
+      selector:
+        number:
+          min: 0
+          max: 300
+          unit_of_measurement: s

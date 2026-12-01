@@ -29,6 +29,10 @@
         "lock_id": {
           "name": "Lock ID",
           "description": "ORVIBO device id, uid or name of the lock. Optional when the account has a single lock."
+        },
+        "wait": {
+          "name": "Wait",
+          "description": "If the lock is asleep, keep the request open this many seconds and unlock as soon as it wakes (someone touches the keypad). 0 = fail at once."
         }
       }
     }

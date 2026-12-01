@@ -9,9 +9,16 @@ from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 import voluptuous as vol
 
-from .const import ATTR_LOCK_ID, DOMAIN, SERVICE_UNLOCK
+from .const import (
+    ATTR_LOCK_ID,
+    ATTR_WAIT,
+    DEFAULT_UNLOCK_WAIT,
+    DOMAIN,
+    MAX_UNLOCK_WAIT,
+    SERVICE_UNLOCK,
+)
 from .coordinator import HomeMateCoordinator
-from .homemate import HomeMateError
+from .homemate import STATUS_DEVICE_OFFLINE, HomeMateControlError, HomeMateError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -35,7 +42,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
-UNLOCK_SCHEMA = vol.Schema({vol.Optional(ATTR_LOCK_ID): str})
+UNLOCK_SCHEMA = vol.Schema({
+    vol.Optional(ATTR_LOCK_ID): str,
+    vol.Optional(ATTR_WAIT, default=DEFAULT_UNLOCK_WAIT): vol.All(
+        vol.Coerce(int), vol.Range(min=0, max=MAX_UNLOCK_WAIT)),
+})
 
 
 def _register_services(hass: HomeAssistant) -> None:
@@ -52,8 +63,15 @@ def _register_services(hass: HomeAssistant) -> None:
         if len(coordinators) != 1:
             raise HomeAssistantError(
                 "Specify lock_id: no ORVIBO lock matched, or more than one did")
+        wait = call.data.get(ATTR_WAIT, DEFAULT_UNLOCK_WAIT)
         try:
-            await coordinators[0].async_unlock(lock_id)
+            await coordinators[0].async_unlock(lock_id, wait)
+        except HomeMateControlError as err:
+            if err.status == STATUS_DEVICE_OFFLINE:
+                raise HomeAssistantError(
+                    f"The lock stayed asleep for {wait} s. Touch the keypad to wake it, "
+                    "then press Unlock again.") from err
+            raise HomeAssistantError(f"ORVIBO unlock failed: {err}") from err
         except HomeMateError as err:
             raise HomeAssistantError(f"ORVIBO unlock failed: {err}") from err
 
