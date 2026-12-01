@@ -28,7 +28,9 @@ For each lock:
 - **`sensor.<lock>_status`** — the lock state as last reported by the lock
   (cloud `deviceStatus` table): `locked` (handle lifted + second lock turned),
   `lifted_only` (handle lifted, second lock not turned), `not_lifted` (door closed,
-  handle down), `open` (door open) or `unknown`. Attributes: `lifted`,
+  handle down), `open` (door open) or `unknown`. The door comes from `value1`
+  (1 = closed, 0 = open); handle and second lock from `value2` bits 0 and 2.
+  Attributes: `lifted`,
   `second_lock`, `door_open`, `reported_at`, battery, and the last unlock/alarm.
   The lock only reports when it wakes after being used, so this is the
   last-reported state.

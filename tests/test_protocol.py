@@ -156,3 +156,32 @@ if __name__ == "__main__":
         print(f"  PASS  {fn.__name__}")
         passed += 1
     print(f"\n{passed}/{len(funcs)} tests passed")
+
+
+# Readings from the S2 on 2026-12-01 (each action done twice while logging).
+LOCK_READINGS = [
+    # (value1, value2, state, door_open, lifted, second_lock)
+    (0, 6, "open", True, False, False),         # door opened
+    (1, 6, "not_lifted", False, False, False),  # door closed, handle down
+    (1, 5, "lifted_only", False, True, False),  # handle lifted
+    (1, 2, "not_lifted", False, False, True),   # deadbolt turned, handle down
+    (1, 1, "locked", False, True, True),        # handle lifted + deadbolt
+]
+
+
+def test_decode_lock_status_door_from_value1():
+    for v1, v2, state, door, lifted, second in LOCK_READINGS:
+        st = hm.decode_lock_status({"value1": v1, "value2": v2})
+        assert (st["state"], st["door_open"], st["lifted"], st["second_lock"]) == (
+            state, door, lifted, second), (v1, v2, st)
+
+
+def test_decode_lock_status_unknown_door_without_value1():
+    st = hm.decode_lock_status({"value2": 6})
+    assert st["door_open"] is None
+
+
+def test_status_changes_door_close_after_deadbolt():
+    prev = hm.decode_lock_status({"value1": 0, "value2": 6})
+    cur = hm.decode_lock_status({"value1": 1, "value2": 2})
+    assert hm.status_changes(prev, cur) == ["door_closed"]

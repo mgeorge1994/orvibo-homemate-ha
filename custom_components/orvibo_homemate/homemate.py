@@ -854,11 +854,17 @@ class HomeMateClient:
 # --------------------------------------------------------------------------
 # helpers
 # --------------------------------------------------------------------------
-# deviceStatus.value2 bit-field (decoded from the S2 on 2026-11-15 by operating
-# the lock while logging): bit 0 = handle lifted (bolt thrown), bit 1 = door
-# open, bit 2 = second lock (anti-lock / deadbolt) NOT turned.
+# Lock state in the deviceStatus row / cmd-42 push (S2, verified 2026-12-01 by
+# opening/closing the door, lifting/lowering the handle and turning the
+# deadbolt twice while logging):
+#   value1 = door contact: 1 = closed, 0 = open (changedField 1)
+#   value2 bit 0 = handle lifted (bolt thrown)          (changedField 514)
+#   value2 bit 1 = handle down (the complement of bit 0; NOT the door)
+#   value2 bit 2 = second lock (deadbolt) NOT turned    (changedField 274)
+# e.g. 6 = handle down, deadbolt off; 5 = lifted; 1 = lifted + deadbolt;
+# 2 = handle down + deadbolt turned. Bit 1 was earlier mistaken for "door
+# open", which showed a closed door as open for as long as the handle was down.
 STATUS_BIT_LIFTED = 0x1
-STATUS_BIT_DOOR_OPEN = 0x2
 STATUS_BIT_DEADBOLT_OFF = 0x4
 
 
@@ -893,7 +899,7 @@ def decode_lock_status(row: dict[str, Any]) -> dict[str, Any]:
     v4 = _as_int(row.get("value4"), default=None)
     known = v2 is not None
     lifted = bool(v2 & STATUS_BIT_LIFTED) if known else None
-    door_open = bool(v2 & STATUS_BIT_DOOR_OPEN) if known else None
+    door_open = (v1 == 0) if v1 in (0, 1) else None
     second_lock = (not (v2 & STATUS_BIT_DEADBOLT_OFF)) if known else None
     if not known:
         state = "unknown"
