@@ -169,8 +169,13 @@ Command codes (from `core/c.java` + the dispatch switch in `core/g.java`):
   sent via **cmd 15** with the lock's `uid` + `deviceId`.
 - Discover the lock from the `device` table (cmd 4): each record has
   `deviceId`, `uid`, `deviceType`, `model`, `deviceName`.
-- Lock state comes from the `deviceStatus` table: `value1`
-  (`0` = unlocked, `1` = locked — `BaseLockFragment`/`device/lock/b.java`).
+- Lock state comes from the `deviceStatus` table. The app source names
+  `value1` locked/unlocked (`BaseLockFragment`/`device/lock/b.java`), but on the
+  S2 it is the **door contact**: `1` = closed, `0` = open (verified 2026-12-01).
+  `value2` is a bit-field: bit 0 = handle lifted, bit 1 = handle down (the
+  complement of bit 0, not the door), bit 2 = second lock (deadbolt) NOT turned.
+  `changedField` in the cmd-42 push says what changed: `1` door, `514` handle,
+  `274` deadbolt. `value4` = battery % (255 = not reported).
 - The lock also reports status asynchronously (unsolicited frames with a
   `deviceId`); the client exposes these via `add_status_listener`.
 - `deviceType` for the lock: set `LOCK_DEVICE_TYPES` in `const.py` to the
