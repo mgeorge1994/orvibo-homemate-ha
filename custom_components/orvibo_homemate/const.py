@@ -19,6 +19,10 @@ MIN_SCAN_INTERVAL = 20
 # Device type of the S2 lock in the cmd-147 device table.
 LOCK_DEVICE_TYPES = {107}
 
+# Service: remote unlock (cmd 15, order "unlock").
+SERVICE_UNLOCK = "unlock"
+ATTR_LOCK_ID = "lock_id"
+
 # HA bus event fired for every new access/lock record (for automations/logbook).
 EVENT_ACCESS = f"{DOMAIN}_access"
 

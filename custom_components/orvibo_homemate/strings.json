@@ -20,5 +20,17 @@
     "abort": {
       "already_configured": "This ORVIBO account is already set up."
     }
+  },
+  "services": {
+    "unlock": {
+      "name": "Unlock",
+      "description": "Remote-unlock the door through the ORVIBO cloud. Remote unlock must be enabled for the lock in the ORVIBO app.",
+      "fields": {
+        "lock_id": {
+          "name": "Lock ID",
+          "description": "ORVIBO device id, uid or name of the lock. Optional when the account has a single lock."
+        }
+      }
+    }
   }
 }

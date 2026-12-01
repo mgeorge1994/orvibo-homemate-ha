@@ -5,10 +5,13 @@ import logging
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import HomeAssistantError
+import voluptuous as vol
 
-from .const import DOMAIN
+from .const import ATTR_LOCK_ID, DOMAIN, SERVICE_UNLOCK
 from .coordinator import HomeMateCoordinator
+from .homemate import HomeMateError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -28,7 +31,33 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    _register_services(hass)
     return True
+
+
+UNLOCK_SCHEMA = vol.Schema({vol.Optional(ATTR_LOCK_ID): str})
+
+
+def _register_services(hass: HomeAssistant) -> None:
+    if hass.services.has_service(DOMAIN, SERVICE_UNLOCK):
+        return
+
+    async def _unlock(call: ServiceCall) -> None:
+        lock_id = call.data.get(ATTR_LOCK_ID)
+        coordinators: list[HomeMateCoordinator] = list(hass.data.get(DOMAIN, {}).values())
+        if lock_id:
+            coordinators = [c for c in coordinators
+                            if lock_id in c.locks
+                            or any(lock_id in (l.uid, l.name) for l in c.locks.values())]
+        if len(coordinators) != 1:
+            raise HomeAssistantError(
+                "Specify lock_id: no ORVIBO lock matched, or more than one did")
+        try:
+            await coordinators[0].async_unlock(lock_id)
+        except HomeMateError as err:
+            raise HomeAssistantError(f"ORVIBO unlock failed: {err}") from err
+
+    hass.services.async_register(DOMAIN, SERVICE_UNLOCK, _unlock, schema=UNLOCK_SCHEMA)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -37,4 +66,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if unload_ok:
         coordinator: HomeMateCoordinator = hass.data[DOMAIN].pop(entry.entry_id)
         await coordinator.async_shutdown()
+        if not hass.data[DOMAIN]:
+            hass.services.async_remove(DOMAIN, SERVICE_UNLOCK)
     return unload_ok
