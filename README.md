@@ -77,6 +77,22 @@ value. If the connection drops it reconnects within seconds (2 s, 5 s, 15 s, 30 
 every 60 s). The interval poll (default 60 s) stays on as a fallback. Every push
 is logged at debug level (`ORVIBO push`).
 
+## Remote unlock
+
+Service `orvibo_homemate.unlock` sends the app's remote-unlock order (cmd 15,
+`order: unlock`). `lock_id` (ORVIBO device id, uid or name) is optional when the
+account has one lock.
+
+```yaml
+action: orvibo_homemate.unlock
+```
+
+- Enable **Remote unlock** for the lock in the ORVIBO app first; otherwise the
+  server rejects the order and the service raises an error.
+- Anyone who can call Home Assistant services can open the door. Put a
+  confirmation in front of it on dashboards and keep it out of unattended
+  automations unless you mean it.
+
 ## Install
 
 1. **HACS → Integrations → ⋮ → Custom repositories**, add

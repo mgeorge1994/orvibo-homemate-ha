@@ -850,6 +850,42 @@ class HomeMateClient:
             ))
         return out
 
+    async def control(self, uid: str, device_id: str, order: str, *,
+                      value1: int = 0, value2: int = 0, value3: int = 0,
+                      value4: int = 0) -> dict[str, Any]:
+        """Send a control order to a device (cmd 15) and return the reply.
+
+        Raises HomeMateError when the server answers with a non-zero status
+        (e.g. remote unlock disabled for the lock in the ORVIBO app).
+        """
+        resp = (await self._send(
+            CMD_CONTROL,
+            {
+                "uid": uid,
+                "userName": self._username,
+                "deviceId": device_id,
+                "order": order,
+                "value1": value1,
+                "value2": value2,
+                "value3": value3,
+                "value4": value4,
+                "delayTime": 0,
+                "qualityOfService": 1,
+            },
+            protocol_type="dk",
+            key=self._session_key,  # type: ignore[arg-type]
+        )).payload
+        status = _as_int(resp.get("status"), default=None)
+        if status is None:
+            status = _as_int(resp.get("result"), default=0)
+        if status not in (0, None):
+            raise HomeMateError(f"{order} rejected by the server, status={status}: {resp}")
+        return resp
+
+    async def unlock(self, uid: str, device_id: str) -> dict[str, Any]:
+        """Remote unlock (needs "remote unlock" enabled for the lock in the app)."""
+        return await self.control(uid, device_id, ORDER_UNLOCK)
+
 
 # --------------------------------------------------------------------------
 # helpers

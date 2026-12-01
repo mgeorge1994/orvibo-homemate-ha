@@ -148,6 +148,39 @@ def test_unlock_method_map():
     assert hm.UNLOCK_METHODS[3] == "card"
 
 
+def _fake_client(reply):
+    import asyncio
+    c = hm.HomeMateClient("user@example.com", "pw")
+    c._session_key = b"0123456789abcdef"
+    sent = {}
+
+    async def fake_send(cmd, fields, **kw):
+        sent["cmd"], sent["fields"] = cmd, fields
+        return hm.Frame(protocol_type="dk", session_id="", payload=reply)
+
+    c._send = fake_send
+    return c, sent, asyncio
+
+
+def test_unlock_sends_cmd15_unlock_order():
+    c, sent, asyncio = _fake_client({"status": 0})
+    asyncio.run(c.unlock("UID1", "DEV1"))
+    assert sent["cmd"] == hm.CMD_CONTROL == 15
+    f = sent["fields"]
+    assert f["order"] == "unlock" and f["uid"] == "UID1" and f["deviceId"] == "DEV1"
+    assert f["userName"] == "user@example.com"
+
+
+def test_unlock_rejected_raises():
+    c, sent, asyncio = _fake_client({"status": 26})
+    try:
+        asyncio.run(c.unlock("UID1", "DEV1"))
+    except hm.HomeMateError as err:
+        assert "status=26" in str(err)
+    else:
+        raise AssertionError("non-zero status must raise")
+
+
 if __name__ == "__main__":
     funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     passed = 0

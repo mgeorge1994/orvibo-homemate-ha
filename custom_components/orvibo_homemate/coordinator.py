@@ -348,6 +348,28 @@ class HomeMateCoordinator(DataUpdateCoordinator[dict[str, dict]]):
                 _LOGGER.debug("ORVIBO reconnected after %d attempt(s)", attempt)
                 return
 
+    # -- control -------------------------------------------------------
+    async def async_unlock(self, lock_id: str | None = None) -> dict:
+        """Remote-unlock a lock (the only one when lock_id is not given)."""
+        assert self.client is not None
+        if lock_id:
+            lock = self.locks.get(lock_id) or next(
+                (l for l in self.locks.values() if lock_id in (l.uid, l.name)), None)
+        elif len(self.locks) == 1:
+            lock = next(iter(self.locks.values()))
+        else:
+            lock = None
+        if lock is None:
+            raise HomeMateError(f"lock not found: {lock_id!r} (known: {list(self.locks)})")
+        if not self.client.connected:
+            async with self._update_lock:
+                if not self.client.connected:
+                    await self.client.connect()
+        _LOGGER.info("ORVIBO remote unlock requested for %s", lock.name)
+        resp = await self.client.unlock(lock.uid, lock.device_id)
+        _LOGGER.info("ORVIBO remote unlock accepted for %s: %s", lock.name, resp)
+        return resp
+
     def _fire_event(self, lock: Device, r: AccessRecord) -> None:
         self.hass.bus.async_fire(EVENT_ACCESS, {
             "device_id": lock.device_id,
